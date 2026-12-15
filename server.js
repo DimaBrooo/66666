@@ -37,6 +37,14 @@ const requireAdmin = (req, res, next) => {
     next();
 };
 
+// Клиенту (личный кабинет) закрыт доступ к сервисным разделам staff-панели
+const requireStaff = (req, res, next) => {
+    if (req.session.role === 'client') {
+        return res.status(403).json({ error: 'Раздел доступен только сотрудникам клуба' });
+    }
+    next();
+};
+
 // Менеджер видит только свой клуб; админ — любой (или выбранный фильтром)
 const clubScope = (req) => {
     if (req.session.role === 'manager') return req.session.clubId || -1;
@@ -70,6 +78,7 @@ app.post('/api/login', async (req, res) => {
             req.session.username = user.username;
             req.session.role = user.role;
             req.session.clubId = user.club_id;
+            req.session.clientId = user.client_id || null;
 
             res.json({
                 message: 'Вход выполнен успешно',
@@ -77,7 +86,8 @@ app.post('/api/login', async (req, res) => {
                     id: user.id,
                     username: user.username,
                     role: user.role,
-                    club_id: user.club_id
+                    club_id: user.club_id,
+                    client_id: user.client_id || null
                 }
             });
         } else {
@@ -99,7 +109,8 @@ app.get('/api/current-user', (req, res) => {
             id: req.session.userId,
             username: req.session.username,
             role: req.session.role,
-            club_id: req.session.clubId
+            club_id: req.session.clubId,
+            client_id: req.session.clientId || null
         });
     } else {
         res.status(401).json({ error: 'Не авторизован' });
@@ -108,7 +119,7 @@ app.get('/api/current-user', (req, res) => {
 
 // ========== КЛУБЫ ==========
 
-app.get('/api/clubs', requireAuth, async (req, res) => {
+app.get('/api/clubs', requireAuth, requireStaff, async (req, res) => {
     try {
         const clubs = await db.getAllClubs();
         if (req.session.role === 'manager') {
@@ -120,7 +131,96 @@ app.get('/api/clubs', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/clubs/:id', requireAuth, async (req, res) => {
+// Публичный список активных клубов (для формы регистрации клиента)
+app.get('/api/public/clubs', async (req, res) => {
+    try {
+        const clubs = await db.getAllClubs();
+        res.json(clubs.map(c => ({ id: c.id, name: c.name, address: c.address, working_hours: c.working_hours })));
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// ========== ЛИЧНЫЙ КАБИНЕТ КЛИЕНТА ==========
+
+// Саморегистрация нового клиента: создаёт карточку клиента + учётную запись role='client'
+app.post('/api/register', async (req, res) => {
+    try {
+        const result = await db.registerClientAccount(req.body || {});
+        res.status(201).json({ message: 'Регистрация завершена, теперь войдите в систему', ...result });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+// Создание доступа для уже зарегистрированного в клубе клиента (по ФИО/телефону)
+app.post('/api/register-link', async (req, res) => {
+    try {
+        const result = await db.createClientAccountForExisting(req.body || {});
+        res.status(201).json({ message: 'Учётная запись создана, теперь войдите в систему', ...result });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+const requireClientAccount = async (req, res) => {
+    if (!req.session.userId) return null;
+    const user = await db.getUserById(req.session.userId);
+    if (!user || !user.client_id) return null;
+    return user;
+};
+
+// Данные личного кабинета: остаток дней абонемента, деньги, посещаемость
+app.get('/api/me', requireAuth, async (req, res) => {
+    try {
+        const user = await requireClientAccount(req);
+        if (!user) return res.status(403).json({ error: 'Личный кабинет доступен только клиентам' });
+        const data = await db.getClientPortalData(user.client_id);
+        if (!data) return res.status(404).json({ error: 'Карточка клиента не найдена' });
+        res.json({ account: { id: user.id, username: user.username, role: user.role }, ...data });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// Клиент может самостоятельно продлить абонемент (создаётся заявка-платёж менеджером не является)
+app.post('/api/me/renew', requireAuth, async (req, res) => {
+    try {
+        const user = await requireClientAccount(req);
+        if (!user) return res.status(403).json({ error: 'Личный кабинет доступен только клиентам' });
+        const result = await db.renewMembership(user.client_id, { ...(req.body || {}) });
+        res.json({ message: 'Абонемент продлён', ...result });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+// Отметить приход в клуб из личного кабинета
+app.post('/api/me/checkin', requireAuth, async (req, res) => {
+    try {
+        const user = await requireClientAccount(req);
+        if (!user) return res.status(403).json({ error: 'Личный кабинет доступен только клиентам' });
+        const result = await db.addVisit({ client_id: user.client_id, created_by: user.id });
+        res.status(201).json({ message: 'Приход отмечен, хорошей тренировки!', visitId: result.lastID });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+// Расписание групповых занятий своего клуба для клиента
+app.get('/api/me/schedule', requireAuth, async (req, res) => {
+    try {
+        const user = await requireClientAccount(req);
+        if (!user) return res.status(403).json({ error: 'Личный кабинет доступен только клиентам' });
+        res.json(await db.getClubSchedule(user.club_id));
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// ========== КЛУБЫ ==========
+
+app.get('/api/clubs/:id', requireAuth, requireStaff, async (req, res) => {
     try {
         if (!canAccessClub(req, req.params.id)) return res.status(403).json({ error: 'Нет доступа к этому клубу' });
         const club = await db.getClubById(req.params.id);
@@ -131,7 +231,7 @@ app.get('/api/clubs/:id', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/clubs', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/clubs', requireAuth, requireStaff, requireAdmin, async (req, res) => {
     try {
         const result = await db.createClub(req.body || {});
         res.status(201).json({ message: 'Клуб создан', clubId: result.lastID });
@@ -140,7 +240,7 @@ app.post('/api/clubs', requireAuth, requireAdmin, async (req, res) => {
     }
 });
 
-app.put('/api/clubs/:id', requireAuth, requireAdmin, async (req, res) => {
+app.put('/api/clubs/:id', requireAuth, requireStaff, requireAdmin, async (req, res) => {
     try {
         await db.updateClub(req.params.id, req.body || {});
         res.json({ message: 'Клуб обновлён' });
@@ -149,7 +249,7 @@ app.put('/api/clubs/:id', requireAuth, requireAdmin, async (req, res) => {
     }
 });
 
-app.delete('/api/clubs/:id', requireAuth, requireAdmin, async (req, res) => {
+app.delete('/api/clubs/:id', requireAuth, requireStaff, requireAdmin, async (req, res) => {
     try {
         await db.deleteClub(req.params.id);
         res.json({ message: 'Клуб закрыт' });
@@ -160,7 +260,15 @@ app.delete('/api/clubs/:id', requireAuth, requireAdmin, async (req, res) => {
 
 app.get('/api/clubs/:id/schedule', requireAuth, async (req, res) => {
     try {
-        if (!canAccessClub(req, req.params.id)) return res.status(403).json({ error: 'Нет доступа к этому клубу' });
+        // Клиенту доступно расписание только своего клуба
+        if (req.session.role === 'client') {
+            const user = await db.getUserById(req.session.userId);
+            if (!user || Number(user.club_id) !== Number(req.params.id)) {
+                return res.status(403).json({ error: 'Нет доступа к этому клубу' });
+            }
+        } else if (!canAccessClub(req, req.params.id)) {
+            return res.status(403).json({ error: 'Нет доступа к этому клубу' });
+        }
         const schedule = await db.getClubSchedule(req.params.id);
         res.json(schedule);
     } catch (error) {
@@ -170,7 +278,7 @@ app.get('/api/clubs/:id/schedule', requireAuth, async (req, res) => {
 
 // ========== РАСПИСАНИЕ ==========
 
-app.post('/api/schedule', requireAuth, async (req, res) => {
+app.post('/api/schedule', requireAuth, requireStaff, async (req, res) => {
     try {
         const data = req.body || {};
         if (!canAccessClub(req, data.club_id)) return res.status(403).json({ error: 'Нет доступа к этому клубу' });
@@ -181,7 +289,7 @@ app.post('/api/schedule', requireAuth, async (req, res) => {
     }
 });
 
-app.put('/api/schedule/:id', requireAuth, async (req, res) => {
+app.put('/api/schedule/:id', requireAuth, requireStaff, async (req, res) => {
     try {
         const cls = await db.getClassById(req.params.id);
         if (!cls) return res.status(404).json({ error: 'Занятие не найдено' });
@@ -198,7 +306,7 @@ app.put('/api/schedule/:id', requireAuth, async (req, res) => {
     }
 });
 
-app.delete('/api/schedule/:id', requireAuth, async (req, res) => {
+app.delete('/api/schedule/:id', requireAuth, requireStaff, async (req, res) => {
     try {
         const cls = await db.getClassById(req.params.id);
         if (!cls) return res.status(404).json({ error: 'Занятие не найдено' });
@@ -212,7 +320,7 @@ app.delete('/api/schedule/:id', requireAuth, async (req, res) => {
 
 // ========== КЛИЕНТЫ ==========
 
-app.get('/api/clients', requireAuth, async (req, res) => {
+app.get('/api/clients', requireAuth, requireStaff, async (req, res) => {
     try {
         const clients = await db.getAllClients(clubScope(req));
         res.json(clients);
@@ -221,7 +329,7 @@ app.get('/api/clients', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/clients/:id', requireAuth, async (req, res) => {
+app.get('/api/clients/:id', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -231,7 +339,7 @@ app.get('/api/clients/:id', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/clients', requireAuth, async (req, res) => {
+app.post('/api/clients', requireAuth, requireStaff, async (req, res) => {
     try {
         const body = req.body || {};
         if (!canAccessClub(req, body.club_id)) return res.status(403).json({ error: 'Нет доступа к этому клубу' });
@@ -246,7 +354,7 @@ app.post('/api/clients', requireAuth, async (req, res) => {
     }
 });
 
-app.put('/api/clients/:id', requireAuth, async (req, res) => {
+app.put('/api/clients/:id', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -262,7 +370,7 @@ app.put('/api/clients/:id', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/clients/:id/freeze', requireAuth, async (req, res) => {
+app.post('/api/clients/:id/freeze', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -274,7 +382,7 @@ app.post('/api/clients/:id/freeze', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/clients/:id/unfreeze', requireAuth, async (req, res) => {
+app.post('/api/clients/:id/unfreeze', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -290,8 +398,12 @@ app.post('/api/clients/:id/unfreeze', requireAuth, async (req, res) => {
 
 app.post('/api/clients/:id/renew', requireAuth, async (req, res) => {
     try {
-        const access = await canAccessClient(req, req.params.id);
-        if (access.error) return res.status(access.status).json({ error: access.error });
+        // Клиент может продлить свой собственный абонемент
+        const isSelf = req.session.role === 'client' && String(req.session.clientId) === String(req.params.id);
+        if (!isSelf) {
+            const access = await canAccessClient(req, req.params.id);
+            if (access.error) return res.status(access.status).json({ error: access.error });
+        }
         const result = await db.renewMembership(req.params.id, { ...(req.body || {}), created_by: req.session.userId });
         res.json({ message: 'Абонемент продлён', ...result });
     } catch (error) {
@@ -299,7 +411,7 @@ app.post('/api/clients/:id/renew', requireAuth, async (req, res) => {
     }
 });
 
-app.delete('/api/clients/:id', requireAuth, async (req, res) => {
+app.delete('/api/clients/:id', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -310,7 +422,7 @@ app.delete('/api/clients/:id', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/clients/:id/memberships', requireAuth, async (req, res) => {
+app.get('/api/clients/:id/memberships', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -322,7 +434,7 @@ app.get('/api/clients/:id/memberships', requireAuth, async (req, res) => {
 
 // ========== СТАТИСТИКА, ДАШБОРД, ПОИСК ==========
 
-app.get('/api/statistics', requireAuth, async (req, res) => {
+app.get('/api/statistics', requireAuth, requireStaff, async (req, res) => {
     try {
         res.json(await db.getStatistics(clubScope(req)));
     } catch (error) {
@@ -330,7 +442,7 @@ app.get('/api/statistics', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/dashboard', requireAuth, async (req, res) => {
+app.get('/api/dashboard', requireAuth, requireStaff, async (req, res) => {
     try {
         res.json(await db.getDashboard(clubScope(req)));
     } catch (error) {
@@ -338,7 +450,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/search/:query', requireAuth, async (req, res) => {
+app.get('/api/search/:query', requireAuth, requireStaff, async (req, res) => {
     try {
         res.json(await db.searchClients(req.params.query, clubScope(req)));
     } catch (error) {
@@ -346,7 +458,7 @@ app.get('/api/search/:query', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/reminders', requireAuth, async (req, res) => {
+app.get('/api/reminders', requireAuth, requireStaff, async (req, res) => {
     try {
         res.json(await db.getExpiringMemberships(clubScope(req)));
     } catch (error) {
@@ -356,7 +468,7 @@ app.get('/api/reminders', requireAuth, async (req, res) => {
 
 // ========== ПЛАТЕЖИ И ПОСЕЩЕНИЯ ==========
 
-app.get('/api/payments', requireAuth, async (req, res) => {
+app.get('/api/payments', requireAuth, requireStaff, async (req, res) => {
     try {
         res.json(await db.getAllPayments({ clubId: clubScope(req), limit: req.query.limit }));
     } catch (error) {
@@ -364,7 +476,7 @@ app.get('/api/payments', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/clients/:id/payments', requireAuth, async (req, res) => {
+app.get('/api/clients/:id/payments', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -374,7 +486,7 @@ app.get('/api/clients/:id/payments', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/payments', requireAuth, async (req, res) => {
+app.post('/api/payments', requireAuth, requireStaff, async (req, res) => {
     try {
         const body = req.body || {};
         const access = await canAccessClient(req, body.client_id);
@@ -386,7 +498,7 @@ app.post('/api/payments', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/visits', requireAuth, async (req, res) => {
+app.get('/api/visits', requireAuth, requireStaff, async (req, res) => {
     try {
         res.json(await db.getAllVisits({ clubId: clubScope(req), limit: req.query.limit }));
     } catch (error) {
@@ -394,7 +506,7 @@ app.get('/api/visits', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/visits', requireAuth, async (req, res) => {
+app.post('/api/visits', requireAuth, requireStaff, async (req, res) => {
     try {
         const body = req.body || {};
         const access = await canAccessClient(req, body.client_id);
@@ -406,7 +518,7 @@ app.post('/api/visits', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/clients/:id/visits', requireAuth, async (req, res) => {
+app.get('/api/clients/:id/visits', requireAuth, requireStaff, async (req, res) => {
     try {
         const access = await canAccessClient(req, req.params.id);
         if (access.error) return res.status(access.status).json({ error: access.error });
@@ -418,7 +530,7 @@ app.get('/api/clients/:id/visits', requireAuth, async (req, res) => {
 
 // ========== СОТРУДНИКИ (только админ) ==========
 
-app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/users', requireAuth, requireStaff, requireAdmin, async (req, res) => {
     try {
         res.json(await db.getAllUsers());
     } catch (error) {
@@ -426,7 +538,7 @@ app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
     }
 });
 
-app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/users', requireAuth, requireStaff, requireAdmin, async (req, res) => {
     try {
         const { username, password, role, club_id } = req.body || {};
         const result = await db.createUser(username, password, role, club_id);
@@ -436,7 +548,7 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
     }
 });
 
-app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
+app.delete('/api/users/:id', requireAuth, requireStaff, requireAdmin, async (req, res) => {
     try {
         const id = Number(req.params.id);
         if (id === req.session.userId) return res.status(400).json({ error: 'Нельзя удалить самого себя' });
@@ -474,7 +586,7 @@ const MEMBERSHIP_LABELS = { monthly: 'Месячный', quarterly: 'Кварт�
 const STATUS_LABELS = { active: 'Активен', frozen: 'Заморожен', expired: 'Истёк', inactive: 'Неактивен' };
 const PAYMENT_LABELS = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод' };
 
-app.get('/api/export/clients.csv', requireAuth, async (req, res) => {
+app.get('/api/export/clients.csv', requireAuth, requireStaff, async (req, res) => {
     try {
         const clients = await db.getAllClients(clubScope(req));
         sendCsv(res, 'clients.csv',
@@ -490,7 +602,7 @@ app.get('/api/export/clients.csv', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/export/payments.csv', requireAuth, async (req, res) => {
+app.get('/api/export/payments.csv', requireAuth, requireStaff, async (req, res) => {
     try {
         const payments = await db.getAllPayments({ clubId: clubScope(req), limit: 100000 });
         sendCsv(res, 'payments.csv',
@@ -504,7 +616,7 @@ app.get('/api/export/payments.csv', requireAuth, async (req, res) => {
     }
 });
 
-app.get('/api/export/visits.csv', requireAuth, async (req, res) => {
+app.get('/api/export/visits.csv', requireAuth, requireStaff, async (req, res) => {
     try {
         const visits = await db.getAllVisits({ clubId: clubScope(req), limit: 100000 });
         sendCsv(res, 'visits.csv',

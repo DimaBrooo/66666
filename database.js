@@ -175,6 +175,8 @@ db.serialize(() => {
     // Миграции для уже существующих баз
     db.run(`ALTER TABLE clients ADD COLUMN frozen_at DATE`, () => {});
     db.run(`ALTER TABLE clients ADD COLUMN freeze_until DATE`, () => {});
+    // Привязка учётной записи клиента (role='client') к карточке клиента
+    db.run(`ALTER TABLE users ADD COLUMN client_id INTEGER`, () => {});
 
     db.run(`CREATE INDEX IF NOT EXISTS idx_clients_club ON clients(club_id)`);
     db.run(`CREATE INDEX IF NOT EXISTS idx_clients_phone ON clients(phone)`);
@@ -346,6 +348,7 @@ const CLIENT_COLUMNS = `
     c.created_at, c.updated_at, c.frozen_at, c.freeze_until,
     ${CLIENT_STATUS_SQL} AS status,
     cl.name AS club_name, u.username AS created_by_name,
+    (SELECT id FROM users WHERE client_id = c.id AND role = 'client' LIMIT 1) AS user_id,
     (SELECT COUNT(*) FROM payments WHERE client_id = c.id) AS payments_count,
     (SELECT COUNT(*) FROM visits WHERE client_id = c.id) AS visits_count,
     (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE client_id = c.id) AS total_paid,
@@ -450,9 +453,11 @@ const database = {
 
     // ===== ПОЛЬЗОВАТЕЛИ =====
     getAllUsers: () => all(`
-        SELECT u.id, u.username, u.role, u.club_id, u.created_at, cl.name AS club_name
+        SELECT u.id, u.username, u.role, u.club_id, u.client_id, u.created_at,
+               cl.name AS club_name, c.full_name AS client_name
         FROM users u
         LEFT JOIN clubs cl ON u.club_id = cl.id
+        LEFT JOIN clients c ON u.client_id = c.id
         ORDER BY u.id
     `),
 
@@ -479,6 +484,162 @@ const database = {
     },
 
     deleteUser: (id) => run(`DELETE FROM users WHERE id = ?`, [id]),
+
+    // ===== ЛИЧНЫЙ КАБИНЕТ КЛИЕНТА =====
+
+    // Регистрация клиента: создаёт карточку клиента + учётную запись role='client'
+    registerClientAccount: async (d) => {
+        const login = (d.username || '').trim();
+        const fullName = (d.full_name || '').trim();
+        const cleanPhone = (d.phone || '').trim();
+
+        if (!login) throw new Error('Укажите логин');
+        if (login.length < 3) throw new Error('Логин должен быть не короче 3 символов');
+        if (!/^[A-Za-zА-Яа-яЁё0-9_.@-]+$/.test(login)) throw new Error('Логин может содержать только буквы, цифры и _ . @ -');
+        if (!d.password || String(d.password).length < 5) throw new Error('Пароль должен быть не короче 5 символов');
+        if (d.password !== d.confirm_password) throw new Error('Пароли не совпадают');
+        if (!fullName) throw new Error('Укажите ФИО');
+        if (!cleanPhone) throw new Error('Укажите телефон');
+        if (!d.club_id) throw new Error('Выберите клуб');
+
+        const club = await get(`SELECT id, name FROM clubs WHERE id = ? AND status = 'active'`, [d.club_id]);
+        if (!club) throw new Error('Клуб не найден');
+
+        const dupLogin = await get(`SELECT id FROM users WHERE username = ?`, [login]);
+        if (dupLogin) throw new Error('Пользователь с таким логином уже существует');
+
+        const type = MEMBERSHIP_MONTHS[d.membership_type] ? d.membership_type : 'monthly';
+        const start = todayStr();
+        const end = addMonths(start, MEMBERSHIP_MONTHS[type]);
+        const amount = Number(d.price) > 0 ? Number(d.price) : MEMBERSHIP_PRICES[type];
+
+        const cRes = await run(`
+            INSERT INTO clients (
+                club_id, full_name, phone, birth_date, email, address,
+                membership_type, start_date, price, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+            d.club_id, fullName, cleanPhone, d.birth_date || null, (d.email || '').trim() || null,
+            d.address || null, type, start, amount, 'Саморегистрация через сайт'
+        ]);
+        const clientId = cRes.lastID;
+
+        await run(`
+            INSERT INTO memberships (client_id, type, start_date, end_date, price, status)
+            VALUES (?, ?, ?, ?, ?, 'active')
+        `, [clientId, type, start, end, amount]);
+
+        const hash = bcrypt.hashSync(String(d.password), bcrypt.genSaltSync(10));
+        const uRes = await run(
+            `INSERT INTO users (username, password, role, club_id, client_id) VALUES (?, ?, 'client', ?, ?)`,
+            [login, hash, d.club_id, clientId]
+        );
+
+        return { userId: uRes.lastID, clientId, membership_end: end };
+    },
+
+    // Поиск существующей карточки клиента для привязки учётной записи
+    findClientForLink: async ({ club_id, full_name, phone }) => {
+        const cleanPhone = (phone || '').trim();
+        if (!club_id || !cleanPhone) return null;
+        return get(`SELECT * FROM clients WHERE club_id = ? AND phone = ?`, [club_id, cleanPhone]);
+    },
+
+    createClientAccountForExisting: async (d) => {
+        const login = (d.username || '').trim();
+        const cleanPhone = (d.phone || '').trim();
+        if (!login) throw new Error('Укажите логин');
+        if (login.length < 3) throw new Error('Логин должен быть не короче 3 символов');
+        if (!d.password || String(d.password).length < 5) throw new Error('Пароль должен быть не короче 5 символов');
+        if (d.password !== d.confirm_password) throw new Error('Пароли не совпадают');
+        if (!d.club_id) throw new Error('Выберите клуб');
+        if (!cleanPhone) throw new Error('Укажите телефон из карты клиента');
+
+        const dupLogin = await get(`SELECT id FROM users WHERE username = ?`, [login]);
+        if (dupLogin) throw new Error('Пользователь с таким логином уже существует');
+
+        const client = await database.findClientForLink({ club_id: d.club_id, phone: cleanPhone });
+        if (!client) throw new Error('Клиент с таким телефоном в выбранном клубе не найден. Уточните телефон у администратора.');
+        if (client.user_id) throw new Error('К этому клиенту уже привязана учётная запись');
+
+        const hash = bcrypt.hashSync(String(d.password), bcrypt.genSaltSync(10));
+        const uRes = await run(
+            `INSERT INTO users (username, password, role, club_id, client_id) VALUES (?, ?, 'client', ?, ?)`,
+            [login, hash, client.club_id, client.id]
+        );
+        return { userId: uRes.lastID, clientId: client.id };
+    },
+
+    linkUserToClient: (userId, clientId) => run(`UPDATE users SET client_id = ? WHERE id = ?`, [clientId, userId]),
+
+    getUserByClientId: (clientId) => get(`SELECT * FROM users WHERE client_id = ? AND role = 'client'`, [clientId]),
+
+    getClientIdByUserId: (userId) => get(`SELECT client_id FROM users WHERE id = ?`, [userId]),
+
+    // Данные личного кабинета: абонемент, деньги, посещаемость
+    getClientPortalData: async (clientId) => {
+        const client = await get(`
+            SELECT ${CLIENT_COLUMNS}
+            FROM clients c
+            LEFT JOIN clubs cl ON c.club_id = cl.id
+            WHERE c.id = ?
+        `, [clientId]);
+        if (!client) return null;
+
+        const memberships = await database.getClientMemberships(clientId);
+        const payments = await database.getClientPayments(clientId);
+        const visits = await database.getClientVisits(clientId);
+
+        const end = client.membership_end_date;
+        const daysLeft = end
+            ? (await get(`SELECT CAST(julianday(?) - julianday(DATE('now','localtime')) AS INTEGER) AS d`, [end]) || {}).d
+            : null;
+
+        const stats = await get(`
+            SELECT
+                COUNT(*) AS total_visits,
+                SUM(CASE WHEN visit_date >= DATE('now','localtime','-6 days') THEN 1 ELSE 0 END) AS visits_7d,
+                SUM(CASE WHEN visit_date >= DATE('now','localtime','-29 days') THEN 1 ELSE 0 END) AS visits_30d,
+                MAX(visit_date) AS last_visit
+            FROM visits WHERE client_id = ?
+        `, [clientId]);
+
+        const byMonth = await all(`
+            SELECT strftime('%Y-%m', visit_date) AS m, COUNT(*) AS cnt
+            FROM visits
+            WHERE client_id = ? AND visit_date >= DATE('now','localtime','-11 months','start of month')
+            GROUP BY m ORDER BY m
+        `, [clientId]);
+
+        const byWeekday = await all(`
+            SELECT CAST(strftime('%w', visit_date) AS INTEGER) AS wd, COUNT(*) AS cnt
+            FROM visits WHERE client_id = ?
+            GROUP BY wd ORDER BY wd
+        `, [clientId]);
+
+        const totalPaid = payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+        const paidThisMonth = payments
+            .filter(p => String(p.payment_date || '').slice(0, 7) === todayStr().slice(0, 7))
+            .reduce((s, p) => s + Number(p.amount || 0), 0);
+
+        return {
+            client,
+            memberships: memberships.slice(0, 12),
+            payments: payments.slice(0, 20),
+            visits: visits.slice(0, 30),
+            summary: {
+                days_left: daysLeft,
+                total_paid: totalPaid,
+                paid_this_month: paidThisMonth,
+                visits_total: stats ? Number(stats.total_visits || 0) : 0,
+                visits_7d: stats ? Number(stats.visits_7d || 0) : 0,
+                visits_30d: stats ? Number(stats.visits_30d || 0) : 0,
+                last_visit: stats ? stats.last_visit : null,
+                visits_by_month: byMonth.map(r => ({ m: r.m, cnt: Number(r.cnt) })),
+                visits_by_weekday: byWeekday.map(r => ({ wd: Number(r.wd), cnt: Number(r.cnt) }))
+            }
+        };
+    },
 
     authenticateUser: (username, password) => new Promise((resolve, reject) => {
         db.get('SELECT * FROM users WHERE username = ?', [username], (err, user) => {
