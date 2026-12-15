@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FitClub Network — автоматизация фитнес-клубов</title>
+    <link rel="stylesheet" href="/css/style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+    <!-- ===== ЭКРАН ВХОДА ===== -->
+    <div id="authScreen" class="auth-wrap">
+        <div class="auth-card auth-card-lg">
+            <div class="auth-brand">
+                <span class="logo-mark lg">FC</span>
+                <h2>FitClub Network</h2>
+                <p>Система управления сетью фитнес-клубов</p>
+            </div>
+            <form id="loginForm" class="auth-form active">
+                <h3>Вход в систему</h3>
+                <div class="form-group">
+                    <label for="loginUsername">Имя пользователя</label>
+                    <input type="text" id="loginUsername" required placeholder="admin" autocomplete="username">
+                </div>
+                <div class="form-group">
+                    <label for="loginPassword">Пароль</label>
+                    <input type="password" id="loginPassword" required placeholder="••••••••" autocomplete="current-password">
+                </div>
+                <button type="submit" class="btn btn-primary btn-block btn-lg">Войти</button>
+                <div class="auth-demo">
+                    <div><span>Администратор сети</span><code>admin / admin123</code></div>
+                    <div><span>Менеджер клуба</span><code>manager / manager123</code></div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ===== ПРИЛОЖЕНИЕ ===== -->
+    <div id="appShell" class="shell" style="display: none;">
+        <aside class="sidebar">
+            <div class="sidebar-brand">
+                <span class="logo-mark">FC</span>
+                <div>
+                    <strong>FitClub</strong>
+                    <span>Network</span>
+                </div>
+            </div>
+            <nav class="nav" id="mainNav">
+                <button class="nav-item" data-view="dashboard" onclick="switchView('dashboard')">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+                    <span>Дашборд</span>
+                </button>
+                <button class="nav-item" data-view="clubs" onclick="switchView('clubs')">
+                    <svg viewBox="0 0 24 24"><path d="M4 21V8l8-5 8 5v13"/><path d="M9 21v-6h6v6"/><path d="M4 21h16"/></svg>
+                    <span>Клубы</span>
+                </button>
+                <button class="nav-item" data-view="clients" onclick="switchView('clients')">
+                    <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6.5 6.5-6.5s6.5 2.9 6.5 6.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 13.7c2.1.9 3.5 2.9 3.5 5.3"/></svg>
+                    <span>Клиенты</span>
+                </button>
+                <button class="nav-item" data-view="payments" onclick="switchView('payments')">
+                    <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/><path d="M6.5 15h4"/></svg>
+                    <span>Платежи</span>
+                </button>
+                <button class="nav-item" data-view="visits" onclick="switchView('visits')">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18"/><path d="M8 2.5v4M16 2.5v4"/><path d="M8.5 14.5l2.5 2.5 4.5-4.5"/></svg>
+                    <span>Посещения</span>
+                </button>
+                <button class="nav-item" data-view="schedule" onclick="switchView('schedule')">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18"/><path d="M8 2.5v4M16 2.5v4"/><path d="M8 13.5h2M14 13.5h2M8 17h2M14 17h2"/></svg>
+                    <span>Расписание</span>
+                </button>
+                <button class="nav-item admin-only" data-view="users" onclick="switchView('users')">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.9 3.1-7 7-7s7 3.1 7 7"/><path d="M18.5 3l1 2 2 .3-1.5 1.5.3 2-1.8-1-1.8 1 .3-2L15.5 5.3l2-.3z"/></svg>
+                    <span>Сотрудники</span>
+                </button>
+            </nav>
+            <div class="sidebar-footer">
+                <div class="user-box">
+                    <span class="user-avatar" id="userAvatar">A</span>
+                    <div>
+                        <strong id="userName">—</strong>
+                        <span id="userRole">—</span>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm btn-block" onclick="logout()">Выйти</button>
+            </div>
+        </aside>
+
+        <div class="content">
+            <header class="topbar">
+                <div>
+                    <h1 id="viewTitle">Дашборд</h1>
+                    <p id="viewSubtitle" class="muted"></p>
+                </div>
+                <div class="topbar-actions">
+                    <select id="clubFilter" title="Фильтр по клубу">
+                        <option value="">Все клубы</option>
+                    </select>
+                    <button class="btn btn-success" onclick="openQuickVisit()">Отметить визит</button>
+                </div>
+            </header>
+
+            <main class="main-area">
+                <!-- ДАШБОРД -->
+                <section id="view-dashboard" class="view active">
+                    <div class="kpi-grid" id="kpiGrid"></div>
+                    <div class="charts-grid">
+                        <div class="panel chart-panel chart-wide">
+                            <div class="panel-head">
+                                <div>
+                                    <h2>Доход по месяцам</h2>
+                                    <p class="muted">Сумма платежей за последние 12 месяцев, ₽</p>
+                                </div>
+                            </div>
+                            <div id="chartRevenue" class="chart"></div>
+                        </div>
+                        <div class="panel chart-panel">
+                            <div class="panel-head">
+                                <div>
+                                    <h2>Посещения за 14 дней</h2>
+                                    <p class="muted">Количество отметок в день</p>
+                                </div>
+                            </div>
+                            <div id="chartVisits" class="chart"></div>
+                        </div>
+                        <div class="panel chart-panel">
+                            <div class="panel-head">
+                                <div>
+                                    <h2>Клиенты по клубам</h2>
+                                    <p class="muted">Всего клиентов в каждом клубе</p>
+                                </div>
+                            </div>
+                            <div id="chartClubs" class="chart"></div>
+                        </div>
+                        <div class="panel chart-panel">
+                            <div class="panel-head">
+                                <div>
+                                    <h2>Способы оплаты за месяц</h2>
+                                    <p class="muted">Доли по сумме платежей</p>
+                                </div>
+                            </div>
+                            <div id="chartMethods" class="chart"></div>
+                        </div>
+                    </div>
+                    <div class="two-col">
+                        <div class="panel" id="remindersCard">
+                            <div class="panel-head">
+                                <div>
+                                    <h2>Истекающие абонементы</h2>
+                                    <p class="muted">Окончание в ближайшие 7 дней</p>
+                                </div>
+                            </div>
+                            <div id="remindersList" class="reminders"></div>
+                        </div>
+                        <div class="panel">
+                            <div class="panel-head">
+                                <div>
+                                    <h2>Последние события</h2>
+                                    <p class="muted">Визиты и платежи</p>
+                                </div>
+                            </div>
+                            <div id="activityList" class="activity"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- КЛУБЫ -->
+                <section id="view-clubs" class="view">
+                    <div class="view-actions admin-only">
+                        <button class="btn btn-primary" onclick="openClubForm()">+ Добавить клуб</button>
+                    </div>
+                    <div id="clubsList" class="clubs-grid"></div>
+                </section>
+
+                <!-- КЛИЕНТЫ -->
+                <section id="view-clients" class="view">
+                    <div class="panel toolbar-panel">
+                        <div class="toolbar">
+                            <div class="form-group toolbar-item grow">
+                                <label for="searchInput">Поиск</label>
+                                <input type="text" id="searchInput" placeholder="Имя, телефон или email...">
+                            </div>
+                            <div class="form-group toolbar-item">
+                                <label for="statusFilter">Статус</label>
+                                <select id="statusFilter">
+                                    <option value="">Все статусы</option>
+                                    <option value="active">Активен</option>
+                                    <option value="frozen">Заморожен</option>
+                                    <option value="expired">Истёк</option>
+                                </select>
+                            </div>
+                            <div class="toolbar-buttons">
+                                <button class="btn btn-primary" onclick="openClientForm()">+ Добавить клиента</button>
+                                <button class="btn btn-ghost" onclick="exportCsv('clients')">Экспорт CSV</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="panel">
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Клиент</th>
+                                        <th>Клуб</th>
+                                        <th>Абонемент</th>
+                                        <th>Окончание</th>
+                                        <th>Статус</th>
+                                        <th>Посещений</th>
+                                        <th>Оплачено</th>
+                                        <th></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="clientsTableBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ПЛАТЕЖИ -->
+                <section id="view-payments" class="view">
+                    <div class="panel toolbar-panel">
+                        <div class="toolbar">
+                            <div class="form-group toolbar-item">
+                                <label>Всего записей</label>
+                                <div class="toolbar-value" id="paymentsCount">0</div>
+                            </div>
+                            <div class="toolbar-buttons push-right">
+                                <button class="btn btn-ghost" onclick="exportCsv('payments')">Экспорт CSV</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="panel">
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Дата</th>
+                                        <th>Клиент</th>
+                                        <th>Клуб</th>
+                                        <th>Сумма</th>
+                                        <th>Способ</th>
+                                        <th>Описание</th>
+                                        <th>Сотрудник</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="paymentsTableBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ПОСЕЩЕНИЯ -->
+                <section id="view-visits" class="view">
+                    <div class="panel toolbar-panel">
+                        <div class="toolbar">
+                            <div class="form-group toolbar-item">
+                                <label>Всего записей</label>
+                                <div class="toolbar-value" id="visitsCount">0</div>
+                            </div>
+                            <div class="toolbar-buttons push-right">
+                                <button class="btn btn-success" onclick="openQuickVisit()">Отметить визит</button>
+                                <button class="btn btn-ghost" onclick="exportCsv('visits')">Экспорт CSV</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="panel">
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Дата</th>
+                                        <th>Время</th>
+                                        <th>Клиент</th>
+                                        <th>Клуб</th>
+                                        <th>Сотрудник</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="visitsTableBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- РАСПИСАНИЕ -->
+                <section id="view-schedule" class="view">
+                    <div class="panel toolbar-panel">
+                        <div class="toolbar">
+                            <div class="form-group toolbar-item">
+                                <label for="scheduleClub">Клуб</label>
+                                <select id="scheduleClub"></select>
+                            </div>
+                            <div class="toolbar-buttons push-right">
+                                <button class="btn btn-primary" onclick="openClassForm()">+ Добавить занятие</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="scheduleWeek" class="schedule-week"></div>
+                </section>
+
+                <!-- СОТРУДНИКИ -->
+                <section id="view-users" class="view">
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div>
+                                <h2>Сотрудники системы</h2>
+                                <p class="muted">Администратор видит всю сеть, менеджер — только свой клуб</p>
+                            </div>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Логин</th>
+                                        <th>Роль</th>
+                                        <th>Клуб</th>
+                                        <th>Создан</th>
+                                        <th></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="usersTableBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="panel">
+                        <h2>Добавить сотрудника</h2>
+                        <form id="userForm" class="client-form">
+                            <div class="form-grid">
+                                <div class="form-group">
+                                    <label for="newUsername">Логин *</label>
+                                    <input type="text" id="newUsername" required autocomplete="off">
+                                </div>
+                                <div class="form-group">
+                                    <label for="newPassword">Пароль *</label>
+                                    <input type="password" id="newPassword" required minlength="5" autocomplete="new-password">
+                                </div>
+                                <div class="form-group">
+                                    <label for="newRole">Роль</label>
+                                    <select id="newRole">
+                                        <option value="manager">Менеджер клуба</option>
+                                        <option value="admin">Администратор сети</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="newUserClub">Клуб</label>
+                                    <select id="newUserClub"></select>
+                                </div>
+                            </div>
+                            <button type="submit" class="btn btn-primary">Добавить сотрудника</button>
+                        </form>
+                    </div>
+                </section>
+            </main>
+        </div>
+    </div>
+
+    <!-- УНИВЕРСАЛЬНОЕ МОДАЛЬНОЕ ОКНО -->
+    <div id="modal" class="modal">
+        <div class="modal-dialog" id="modalDialog">
+            <button class="modal-close" onclick="closeModal()">&times;</button>
+            <div id="modalBody"></div>
+        </div>
+    </div>
+
+    <div id="chartTip" class="chart-tip"></div>
+
+    <script src="/js/main.js"></script>
+</body>
+</html>
